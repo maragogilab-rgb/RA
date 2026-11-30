@@ -33,9 +33,14 @@ O pedido de orçamento chega anotado no cliente. Textos e perguntas em *Configur
 
 ## Skills de marketing para o Claude
 
-A pasta `.claude/skills` traz 54 skills de marketing ([coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills), licença MIT):
-copywriting, anúncios, SEO, redes sociais, e-mail, CRO, preços, lançamentos e mais. Abrindo o Claude Code neste
-repositório, é só pedir (ex.: "escreva a copy da landing page do cliente X") que a skill certa entra sozinha.
+A pasta `.claude/skills` traz 19 skills de marketing ([coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills), licença MIT):
+copywriting, revisão de texto, anúncios e criativos, redes sociais, vídeo, imagem, conteúdo, e-mail, CRO, SEO, ofertas,
+propostas comerciais e plano de marketing. Abrindo o Claude Code neste repositório, é só pedir (ex.: "escreva a copy
+da landing page do cliente X") que a skill certa entra sozinha.
+
+A descrição de cada skill entra em toda conversa e gasta tokens, então ficaram só as que servem a uma agência de
+marketing e audiovisual. As voltadas a SaaS e vendas B2B nos EUA (App Store, paywall, cadastro, SMS, cold e-mail,
+atribuição, link building etc.) saíram; para trazer uma de volta, copie a pasta dela do repositório original.
 O contexto da agência que elas usam fica em [.agents/product-marketing.md](.agents/product-marketing.md): mantenha atualizado.
 
 ## Como usar
