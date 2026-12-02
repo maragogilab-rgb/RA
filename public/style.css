@@ -430,6 +430,38 @@ td.acoes-linha { text-align: right; white-space: nowrap; }
 .previa-play { position: absolute; width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: rgb(0 0 0 / .45); color: #fff; font-size: 20px; }
 .previa-acoes { display: flex; gap: 6px; padding: 10px 12px 2px; font-size: 18px; color: var(--texto-2); }
 .previa-legenda { margin: 0; padding: 6px 12px 14px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+/* Carrossel na prévia */
+.previa-contador { position: absolute; top: 10px; right: 10px; padding: 2px 8px; border-radius: 999px; background: rgb(0 0 0 / .6); color: #fff; font-size: 12px; font-weight: 600; }
+.previa-seta {
+  position: absolute; top: 50%; translate: 0 -50%; width: 32px; height: 32px; border-radius: 50%; border: 0; cursor: pointer;
+  background: rgb(255 255 255 / .9); color: #0b0b0b; font-size: 22px; line-height: 1; display: grid; place-items: center; box-shadow: 0 1px 4px rgb(0 0 0 / .25);
+}
+.previa-seta-esq { left: 8px; }
+.previa-seta-dir { right: 8px; }
+.previa-pontos { display: flex; justify-content: center; gap: 4px; padding-top: 8px; }
+.previa-pontos span { width: 6px; height: 6px; border-radius: 50%; background: var(--borda); }
+.previa-pontos span.ativo { background: var(--acento); }
+
+/* Galeria de imagens do post */
+.galeria-titulo { margin: 4px 0 0; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.galeria-titulo small { font-size: 12px; font-weight: 400; }
+.galeria { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+.galeria-item { margin: 0; border: 1px solid var(--borda); border-radius: 8px; overflow: hidden; background: var(--superficie); }
+.galeria-item.ativa { border-color: var(--acento); box-shadow: 0 0 0 1px var(--acento); }
+.galeria-ver { display: block; width: 100%; padding: 0; border: 0; background: var(--superficie-2); cursor: pointer; aspect-ratio: 1; }
+.galeria-ver img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.galeria-item figcaption { display: flex; align-items: center; gap: 0; padding: 2px; font-size: 11px; }
+.galeria-item .btn-icone { width: 24px; height: 24px; font-size: 13px; padding: 0; }
+.galeria-item .btn-icone:disabled { opacity: .3; cursor: default; }
+.galeria-num { flex: 1; padding-left: 4px; color: var(--texto-2); font-weight: 600; }
+.galeria-add {
+  aspect-ratio: 1; border: 1.5px dashed var(--borda); border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; cursor: pointer; color: var(--texto-2); font-size: 12px; text-align: center; padding: 4px;
+}
+.galeria-add span { font-size: 24px; line-height: 1; }
+.galeria-add:hover, .galeria-add:focus-within { border-color: var(--acento); color: var(--acento); }
+.pub-linha { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.pub-linha .nota, p.pub-linha { margin: 0; }
 
 .redes-escolha { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .rede-botao {

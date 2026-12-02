@@ -4,7 +4,9 @@ Com o perfil conectado, o ERP:
 
 - **puxa sozinho** seguidores, alcance, visualizações, interações e cliques no link (a cada 6 horas);
 - **importa os posts** já publicados com o resultado de cada um (alcance, curtidas, comentários, compartilhamentos, salvos);
-- **publica sozinho** os posts em "Agendado" que estiverem com **"Publicar sozinho no Instagram"** marcado, na data e no horário escolhidos.
+- **publica sozinho** os posts em "Agendado" que estiverem com **"Publicar sozinho"** marcado, na data e no horário escolhidos (imagem única ou carrossel).
+
+Para publicar também na página do Facebook, veja [FACEBOOK.md](FACEBOOK.md).
 
 Leva uns 10 minutos, uma vez só por perfil.
 
@@ -41,8 +43,8 @@ ligado ao cliente. O ERP publica cada post no perfil do cliente do post.
   no computador local isso não funciona (os números continuam sendo puxados normalmente).
   Conecte o perfil **abrindo o ERP pelo endereço da internet**: o ERP guarda esse endereço. Se precisar, defina a variável
   `ERP_URL_PUBLICA` (ex.: `https://maragogi-lab.up.railway.app`).
-- Post com **imagem** (formato Post ou Carrossel; o ERP envia a imagem de capa). Reels, vídeos e stories: publique pelo app.
-- Etapa **Agendado**, com data e horário, e a opção **Publicar sozinho no Instagram** marcada.
+- Post com **imagem** (formato Post ou Carrossel). Com 2 a 10 imagens o ERP publica como **carrossel**, na ordem da galeria. Reels, vídeos e stories: publique pelo app.
+- Etapa **Agendado**, com data e horário, e a opção **Publicar sozinho** marcada.
 
 Se algo falhar, o motivo aparece no próprio post e o ERP tenta de novo até 3 vezes. Ao salvar o post, as tentativas recomeçam.
 Também dá para clicar em **Publicar agora no Instagram** dentro do post.

@@ -14,7 +14,7 @@ Roda com **um único comando**, sem dependências externas: apenas Node.js 22+ (
 | **Contratos (fee)** | Clientes com mensalidade (gestão de redes sociais, tráfego pago…). Um clique gera as cobranças do mês de todos os contratos, sem duplicar |
 | **Notas fiscais** | NFS-e a partir de um projeto, de uma parcela ou de uma mensalidade. O sistema confere os dados e mostra **o que falta para emitir**. Emissão **manual** (portal da prefeitura), **pela Focus NFe** com um clique ou no **piloto automático**: a nota é criada e enviada sozinha quando o pagamento entra ou a cobrança vence, inclusive pela **NFS-e Nacional** (MEI) |
 | **Agenda** | Eventos, gravações e coberturas com data, hora, local, cliente e projeto. Botão "+ Google" por evento e link de assinatura para ver tudo no Google Agenda/celular |
-| **Conteúdo e redes** | Quadro de demandas de posts (Ideias → Em produção → Aprovação → Agendado → Publicado) com arrastar e soltar, editor com **prévia do post** (imagem, legenda e legenda própria por rede: Instagram, Facebook, TikTok, YouTube, LinkedIn), calendário da semana e lembrete no painel no dia de postar. Aba **Resultados**: seguidores, alcance, visualizações, interações e visitas por perfil, com variação vs. período anterior, gráfico de evolução e ranking das melhores publicações. **Instagram conectado** ([INSTAGRAM.md](INSTAGRAM.md)): números e posts puxados sozinhos e publicação automática dos posts agendados; nas outras redes os números são lançados à mão |
+| **Conteúdo e redes** | Quadro de demandas de posts (Ideias → Em produção → Aprovação → Agendado → Publicado) com arrastar e soltar, editor com **prévia do post** (imagem, legenda e legenda própria por rede: Instagram, Facebook, TikTok, YouTube, LinkedIn), calendário da semana e lembrete no painel no dia de postar. Aba **Resultados**: seguidores, alcance, visualizações, interações e visitas por perfil, com variação vs. período anterior, gráfico de evolução e ranking das melhores publicações. Até **10 imagens por post** (carrossel), com ordem e capa. **Publicação automática na hora marcada** no **Instagram** (imagem ou carrossel; números e posts puxados sozinhos, ver [INSTAGRAM.md](INSTAGRAM.md)) e na **página do Facebook** (texto, foto ou várias fotos, ver [FACEBOOK.md](FACEBOOK.md)); nas outras redes os números são lançados à mão |
 | **Tarefas** | Tarefas com prazo, prioridade e responsável (você ou o sócio), ligadas a projetos |
 | **Financeiro** | Contas a receber e a pagar, baixa, estorno, vencidos e **fluxo de caixa** mensal |
 | **Clientes** | Todos os dados exigidos na NF: CNPJ/CPF (validado), razão social, inscrição municipal, endereço completo com **preenchimento automático pelo CEP** (inclui o código IBGE do município) e o tipo de serviço contratado |
@@ -148,6 +148,7 @@ Na NFS-e Nacional, o *código de tributação nacional* (6 dígitos) é montado 
 | `ERP_LOG` | — | Use `0` para desativar o log de requisições |
 | `ERP_NFSE_AUTO` | — | Use `0` para desligar o piloto automático de notas no servidor |
 | `ERP_NFSE_INTERVALO` | `2` | De quantos em quantos minutos o piloto automático verifica |
+| `ERP_PUBLICAR_AUTO` | — | Use `0` para desligar a publicação automática dos posts agendados (Instagram e Facebook) |
 | `ERP_INTEGRACAO_TOKEN` | — | Liga a entrada de leads vindos do WhatsApp/n8n ([automacao/WHATSAPP-N8N.md](automacao/WHATSAPP-N8N.md)) |
 
 **Backup:** todos os dados ficam em `data/erp.db`. Copie esse arquivo regularmente.
@@ -185,6 +186,9 @@ src/nfse/automacao.js  # piloto automático: cria, envia e acompanha as notas so
 src/nfse/nacional.js   # NFS-e Nacional direto no gov.br: DPS, assinatura XMLDSig e TLS mútuo
 src/nfse/pkcs12.js     # leitura do certificado A1 (.pfx), inclusive formatos antigos (RC2/3DES)
 src/nfse/icp-brasil.pem # raízes ICP-Brasil, usadas só para conectar à NFS-e Nacional
+src/instagram.js       # Instagram: conexão, números, importação de posts e publicação (imagem e carrossel)
+src/facebook.js        # Facebook: conexão da página e publicação (texto, foto e várias fotos)
+src/publicador.js      # publica os posts agendados em cada rede na data e hora marcadas
 public/                # interface web (HTML/CSS/JS puro, sem build)
 scripts/dados-demo.js  # dados de exemplo
 test/                  # testes da API
