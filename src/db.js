@@ -256,6 +256,14 @@ CREATE TABLE IF NOT EXISTS perfil_numeros (
   PRIMARY KEY (perfil_id, data)
 );
 
+-- Imagens do post (carrossel). A primeira (menor ordem) é a capa, espelhada em posts.arquivo_id.
+CREATE TABLE IF NOT EXISTS post_imagens (
+  post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  arquivo_id INTEGER NOT NULL REFERENCES arquivos(id),
+  ordem REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (post_id, arquivo_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_posts_status ON posts(status, ordem);
 CREATE INDEX IF NOT EXISTS idx_posts_data ON posts(data);
 
@@ -376,6 +384,9 @@ const COLUNAS_EXTRAS = {
     publicacao_erro: 'TEXT',
     publicacao_tentativas: 'INTEGER NOT NULL DEFAULT 0',
     imagem_token: 'TEXT',
+    // Facebook (página).
+    fb_post_id: 'TEXT',
+    fb_link: 'TEXT',
   },
   perfis_sociais: {
     token: 'TEXT',
@@ -383,6 +394,7 @@ const COLUNAS_EXTRAS = {
     token_renovado_em: 'TEXT',
     sincronizado_em: 'TEXT',
     sync_erro: 'TEXT',
+    fb_page_id: 'TEXT',
   },
   // Enquadramento fiscal do serviço.
   servicos: {
@@ -413,6 +425,10 @@ function abrir(arquivo) {
   db.exec(SCHEMA);
   migrar(db);
   db.exec(INDICES_POS_MIGRACAO);
+  // Posts antigos tinham só a capa: ela vira a primeira imagem do post.
+  db.exec(`INSERT INTO post_imagens (post_id, arquivo_id, ordem)
+    SELECT p.id, p.arquivo_id, 1 FROM posts p
+    WHERE p.arquivo_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM post_imagens i WHERE i.post_id = p.id)`);
   return db;
 }
 

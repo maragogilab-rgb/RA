@@ -3,16 +3,16 @@
 // Integração com o Instagram (API oficial "Instagram API com login do Instagram").
 // - puxa os números do perfil (seguidores, alcance, visualizações, interações, cliques) dia a dia;
 // - importa os posts publicados e os resultados de cada um;
-// - publica sozinho os posts agendados com imagem quando chega a hora.
+// - publica os posts com imagem (uma imagem ou carrossel de até 10). Quem decide a hora é o publicador (publicador.js).
 // O token é gerado pelo dono da conta no painel de desenvolvedores da Meta (ver INSTAGRAM.md).
 
 const crypto = require('node:crypto');
 const v = require('./validar');
+const { MAX_IMAGENS, imagensDoPost, legendaDaRede } = require('./midia');
 
 const API = 'https://graph.instagram.com';
 const VERSAO = 'v23.0';
 const FUSO = 'America/Maceio';
-const MAX_TENTATIVAS = 3;
 const SYNC_HORAS = 6;
 const MAX_IMAGEM = 6 * 1024 * 1024;
 const FORMATOS_PUBLICAVEIS = ['post', 'carrossel'];
@@ -99,7 +99,7 @@ function criarInstagram(db, { fetch = globalThis.fetch, log = console.log, esper
 
   // Renova o token toda semana para ele nunca chegar aos 60 dias.
   async function renovarTokens() {
-    const lista = db.prepare(`SELECT * FROM perfis_sociais WHERE token IS NOT NULL
+    const lista = db.prepare(`SELECT * FROM perfis_sociais WHERE rede = 'instagram' AND token IS NOT NULL
       AND (token_renovado_em IS NULL OR token_renovado_em < datetime('now', '-7 days'))`).all();
     for (const p of lista) {
       try {
@@ -194,6 +194,7 @@ function criarInstagram(db, { fetch = globalThis.fetch, log = console.log, esper
         const id = db.prepare(`INSERT INTO posts (titulo, cliente_id, formato, status, redes, legenda, data, hora, link, arquivo_id, ig_media_id, ordem)
           VALUES (?, ?, ?, 'publicado', '["instagram"]', ?, ?, ?, ?, ?, ?, ?)`)
           .run(titulo, p.cliente_id, formato, legenda, local.slice(0, 10), local.slice(11), m.permalink || null, arquivo, m.id, ordem).lastInsertRowid;
+        if (arquivo) db.prepare('INSERT INTO post_imagens (post_id, arquivo_id, ordem) VALUES (?, ?, 1)').run(id, arquivo);
         post = { id };
         novos++;
       }
@@ -205,7 +206,7 @@ function criarInstagram(db, { fetch = globalThis.fetch, log = console.log, esper
 
   async function sincronizar(perfilId, { dias } = {}) {
     const p = perfil(perfilId);
-    if (!p?.token) throw new ErroInstagram('Este perfil ainda não está conectado ao Instagram.');
+    if (!p?.token || p.rede !== 'instagram') throw new ErroInstagram('Este perfil ainda não está conectado ao Instagram.');
     try {
       const eu = await chamar('me', { token: p.token, params: { fields: 'username,followers_count' } });
       const hoje = v.hoje();
@@ -232,20 +233,15 @@ function criarInstagram(db, { fetch = globalThis.fetch, log = console.log, esper
       ORDER BY id LIMIT 1`).get(post.cliente_id);
   }
 
-  function legendaInstagram(post) {
-    let extra = {};
-    try { extra = JSON.parse(post.legendas_rede || '{}'); } catch { /* ignora */ }
-    return (extra.instagram || post.legenda || '').slice(0, 2200);
-  }
-
-  // Link público (com segredo) para o Instagram baixar a imagem do post.
-  function urlImagem(post) {
+  // Link público (com segredo) para o Instagram baixar a imagem do post (sem arquivoId: a capa).
+  function urlImagem(post, arquivoId) {
     let segredo = post.imagem_token;
     if (!segredo) {
       segredo = crypto.randomBytes(18).toString('hex');
       db.prepare('UPDATE posts SET imagem_token = ? WHERE id = ?').run(segredo, post.id);
+      post.imagem_token = segredo;
     }
-    return `${urlPublica()}/api/publico/posts/${post.id}/${segredo}.jpg`;
+    return `${urlPublica()}/api/publico/posts/${post.id}/${segredo}${arquivoId ? `-${arquivoId}` : ''}.jpg`;
   }
 
   // Motivo pelo qual o post não pode ser publicado sozinho (ou null se pode).
@@ -253,9 +249,11 @@ function criarInstagram(db, { fetch = globalThis.fetch, log = console.log, esper
     const redes = JSON.parse(post.redes || '[]');
     if (!redes.includes('instagram')) return 'O post não está marcado para o Instagram.';
     if (!FORMATOS_PUBLICAVEIS.includes(post.formato)) return 'A publicação automática funciona para posts com imagem. Reels, vídeos e stories: publique pelo app.';
-    if (!post.arquivo_id) return 'Adicione a imagem do post para publicar automaticamente.';
-    const tipo = db.prepare('SELECT tipo FROM arquivos WHERE id = ?').get(post.arquivo_id)?.tipo;
-    if (tipo !== 'image/jpeg') return 'O Instagram só aceita imagem JPG. Troque a imagem do post (o ERP converte ao enviar).';
+    const imagens = imagensDoPost(db, post.id);
+    if (!imagens.length) return 'Adicione a imagem do post para publicar automaticamente.';
+    if (imagens.length > MAX_IMAGENS) return `O Instagram aceita no máximo ${MAX_IMAGENS} imagens por carrossel.`;
+    const tipos = imagens.map((id) => db.prepare('SELECT tipo FROM arquivos WHERE id = ?').get(id)?.tipo);
+    if (tipos.some((t) => t !== 'image/jpeg')) return 'O Instagram só aceita imagem JPG. Troque a imagem do post (o ERP converte ao enviar).';
     if (!perfilDoPost(post)) return 'Nenhum perfil do Instagram conectado para este cliente. Conecte em Conteúdo → Resultados.';
     const url = urlPublica();
     if (!/^https:\/\//.test(url) || /localhost|127\.0\.0\.1|\.local\b|192\.168\./.test(url)) {
@@ -266,6 +264,19 @@ function criarInstagram(db, { fetch = globalThis.fetch, log = console.log, esper
 
   const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  // Cria o contêiner e espera o Instagram processar a imagem.
+  async function criarConteiner(p, params) {
+    const container = await chamar(`${p.ig_user_id}/media`, { token: p.token, metodo: 'POST', params });
+    for (let i = 0; i < 10; i++) {
+      const st = await chamar(container.id, { token: p.token, params: { fields: 'status_code' } });
+      if (st.status_code === 'FINISHED' || !st.status_code) break;
+      if (st.status_code === 'ERROR' || st.status_code === 'EXPIRED') throw new ErroInstagram('O Instagram recusou a imagem (formato ou tamanho). Use JPG entre 320 e 1440 px, proporção entre 4:5 e 1,91:1.');
+      await esperar(esperarMs);
+    }
+    return container.id;
+  }
+
+  // Publica o post agora (uma imagem ou carrossel). Não mexe na etapa do post: isso é com o publicador.
   async function publicar(postId) {
     const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(postId);
     if (!post) throw new ErroInstagram('Post não encontrado');
@@ -273,47 +284,33 @@ function criarInstagram(db, { fetch = globalThis.fetch, log = console.log, esper
     const motivo = impedimento(post);
     if (motivo) throw new ErroInstagram(motivo);
     const p = perfilDoPost(post);
-    try {
-      const container = await chamar(`${p.ig_user_id}/media`, {
-        token: p.token, metodo: 'POST', params: { image_url: urlImagem(post), caption: legendaInstagram(post) },
-      });
-      // Espera o Instagram processar a imagem.
-      for (let i = 0; i < 10; i++) {
-        const st = await chamar(container.id, { token: p.token, params: { fields: 'status_code' } });
-        if (st.status_code === 'FINISHED' || !st.status_code) break;
-        if (st.status_code === 'ERROR' || st.status_code === 'EXPIRED') throw new ErroInstagram('O Instagram recusou a imagem (formato ou tamanho). Use JPG entre 320 e 1440 px, proporção entre 4:5 e 1,91:1.');
-        await esperar(esperarMs);
-      }
-      const pub = await chamar(`${p.ig_user_id}/media_publish`, { token: p.token, metodo: 'POST', params: { creation_id: container.id } });
-      let link = null;
-      try { link = (await chamar(pub.id, { token: p.token, params: { fields: 'permalink' } })).permalink; } catch { /* sem link */ }
-      const agora = agoraLocal();
-      db.prepare(`UPDATE posts SET status = 'publicado', ig_media_id = ?, link = COALESCE(?, link), publicacao_erro = NULL,
-        data = COALESCE(data, ?), hora = COALESCE(hora, ?) WHERE id = ?`).run(pub.id, link, agora.slice(0, 10), agora.slice(11), post.id);
-      log(`[Instagram] post #${post.id} publicado em ${p.usuario}`);
-      return { id: pub.id, link };
-    } catch (e) {
-      db.prepare('UPDATE posts SET publicacao_erro = ?, publicacao_tentativas = publicacao_tentativas + 1 WHERE id = ?').run(e.message, post.id);
-      throw e;
+    const imagens = imagensDoPost(db, post.id);
+    const caption = legendaDaRede(post, 'instagram', 2200);
+    let conteiner;
+    if (imagens.length === 1) {
+      conteiner = await criarConteiner(p, { image_url: urlImagem(post), caption });
+    } else {
+      const filhos = [];
+      for (const arquivoId of imagens) filhos.push(await criarConteiner(p, { image_url: urlImagem(post, arquivoId), is_carousel_item: true }));
+      conteiner = await criarConteiner(p, { media_type: 'CAROUSEL', children: filhos.join(','), caption });
     }
+    const pub = await chamar(`${p.ig_user_id}/media_publish`, { token: p.token, metodo: 'POST', params: { creation_id: conteiner } });
+    let link = null;
+    try { link = (await chamar(pub.id, { token: p.token, params: { fields: 'permalink' } })).permalink; } catch { /* sem link */ }
+    db.prepare('UPDATE posts SET ig_media_id = ?, link = COALESCE(?, link) WHERE id = ?').run(pub.id, link, post.id);
+    log(`[Instagram] post #${post.id} publicado em ${p.usuario}${imagens.length > 1 ? ` (carrossel com ${imagens.length} imagens)` : ''}`);
+    return { id: pub.id, link };
   }
 
-  // ---------- Ciclo automático ----------
+  // ---------- Ciclo automático (renova tokens e atualiza os números) ----------
   async function ciclo() {
     await renovarTokens();
-    const agora = agoraLocal();
-    const vencidos = db.prepare(`SELECT id FROM posts WHERE status = 'agendado' AND publicar_auto = 1 AND ig_media_id IS NULL
-      AND publicacao_tentativas < ? AND data IS NOT NULL AND (data || ' ' || COALESCE(hora, '09:00')) <= ? ORDER BY data, hora LIMIT 10`).all(MAX_TENTATIVAS, agora);
-    let publicados = 0;
-    for (const { id } of vencidos) {
-      try { await publicar(id); publicados++; } catch (e) { log(`[Instagram] post #${id} não publicado: ${e.message}`); }
-    }
-    const paraSincronizar = db.prepare(`SELECT id FROM perfis_sociais WHERE token IS NOT NULL
+    const paraSincronizar = db.prepare(`SELECT id FROM perfis_sociais WHERE rede = 'instagram' AND token IS NOT NULL
       AND (sincronizado_em IS NULL OR sincronizado_em < datetime('now', ?))`).all(`-${SYNC_HORAS} hours`);
     for (const { id } of paraSincronizar) {
       try { await sincronizar(id); } catch (e) { log(`[Instagram] perfil #${id}: ${e.message}`); }
     }
-    return { publicados, sincronizados: paraSincronizar.length };
+    return { sincronizados: paraSincronizar.length };
   }
 
   function executar() {

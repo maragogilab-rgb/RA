@@ -33,6 +33,9 @@ let perfilAtual = null;
 let diasResultado = '30';
 
 const imagemUrl = (p) => `/api/posts/${p.id}/imagem?v=${p.arquivo_id}`;
+const MAX_IMAGENS = 10;
+// Redes em que o ERP publica sozinho.
+const AUTO = ['instagram', 'facebook'];
 
 export function seloRede(rede, { grande = false } = {}) {
   const r = REDES[rede];
@@ -73,6 +76,7 @@ function cartaoPost(p) {
     p.cliente_nome ? h('span', { class: 'mudo post-card-cliente' }, p.cliente_nome) : null,
     h('div', { class: 'post-card-rodape' },
       h('span', { class: 'chip' }, NOME_FORMATO[p.formato] || p.formato),
+      p.qtd_imagens > 1 ? h('span', { class: 'chip', title: `${p.qtd_imagens} imagens` }, `▣ ${p.qtd_imagens}`) : null,
       p.data ? h('span', { class: `chip${atrasado ? ' chip-alerta' : p.data === hj ? ' chip-hoje' : ''}` },
         `${atrasado ? '⚠ ' : ''}${p.data === hj ? 'Hoje' : dataBR(p.data).slice(0, 5)}${p.hora ? ` ${p.hora}` : ''}`) : null,
       h('span', { class: 'post-card-redes' }, p.redes.map((r) => seloRede(r))))));
@@ -148,7 +152,7 @@ function redimensionar(arquivo, max = 1440) {
   });
 }
 
-function previa({ rede, nome, legenda, formato, imagem }) {
+function previa({ rede, nome, legenda, formato, imagem, indice = 0, total = 0, mudar }) {
   const vertical = ['reels', 'story'].includes(formato) || rede === 'tiktok';
   const largo = rede === 'youtube' || formato === 'video';
   const proporcao = vertical ? 'previa-vertical' : largo ? 'previa-larga' : '';
@@ -159,8 +163,14 @@ function previa({ rede, nome, legenda, formato, imagem }) {
       h('span', { class: 'previa-avatar', 'aria-hidden': 'true' }, (nome || '?').trim().charAt(0).toUpperCase()),
       h('div', {}, h('strong', {}, nome || 'Nome do perfil'), h('small', { class: 'mudo' }, REDES[rede]?.nome || 'Prévia'))),
     formato === 'texto' && !imagem ? null : h('div', { class: `previa-midia ${proporcao}` },
-      imagem ? h('img', { src: imagem, alt: 'Prévia da imagem do post' }) : h('span', { class: 'mudo' }, 'Sem imagem'),
-      ['reels', 'video', 'story'].includes(formato) ? h('span', { class: 'previa-play', 'aria-hidden': 'true' }, '▶') : null),
+      imagem ? h('img', { src: imagem, alt: total > 1 ? `Prévia da imagem ${indice + 1} de ${total}` : 'Prévia da imagem do post' }) : h('span', { class: 'mudo' }, 'Sem imagem'),
+      ['reels', 'video', 'story'].includes(formato) ? h('span', { class: 'previa-play', 'aria-hidden': 'true' }, '▶') : null,
+      total > 1 ? [
+        h('span', { class: 'previa-contador' }, `${indice + 1}/${total}`),
+        indice > 0 ? h('button', { type: 'button', class: 'previa-seta previa-seta-esq', 'aria-label': 'Imagem anterior', onclick: () => mudar(indice - 1) }, '‹') : null,
+        indice < total - 1 ? h('button', { type: 'button', class: 'previa-seta previa-seta-dir', 'aria-label': 'Próxima imagem', onclick: () => mudar(indice + 1) }, '›') : null,
+      ] : null),
+    total > 1 ? h('div', { class: 'previa-pontos', 'aria-hidden': 'true' }, Array.from({ length: total }, (_, i) => h('span', { class: i === indice ? 'ativo' : null }))) : null,
     h('div', { class: 'previa-acoes', 'aria-hidden': 'true' }, '♡  💬  ↗', h('span', { class: 'cresce' }), '⌑'),
     h('p', { class: 'previa-legenda' }, h('strong', {}, `${nome || 'perfil'} `), curta));
 }
@@ -172,8 +182,10 @@ export async function editor(raiz, { id } = {}) {
   const p = post || { status: 'ideia', formato: 'post', redes: ['instagram'], legendas_rede: {}, metricas: [], responsavel_id: estado.usuario.id, ...rascunho };
   rascunho = {};
   let redes = [...(p.redes || [])];
-  let imagem = p.tem_imagem ? imagemUrl(p) : null;
-  let imagemNova = null;
+  // Imagens do post: { id } já salvas no servidor ou { dados } ainda não enviadas (post novo).
+  const urlDe = (img) => img.dados || `/api/posts/${p.id}/imagens/${img.id}`;
+  let imagens = (p.imagens || []).map((id) => ({ id }));
+  let indicePrevia = 0;
   let redePrevia = redes[0] || 'instagram';
 
   const form = formulario([
@@ -197,6 +209,7 @@ export async function editor(raiz, { id } = {}) {
   const areaLegendas = h('div', { class: 'legendas-rede' });
   const autoIg = h('input', { type: 'checkbox', checked: Boolean(p.publicar_auto) });
   const areaInstagram = h('div', { class: 'ig-auto' });
+  const areaImagens = h('div', { class: 'galeria' });
   const areaRedes = h('div', { class: 'redes-escolha', role: 'group', 'aria-label': 'Redes' });
   const areaPrevia = h('div', { class: 'previa-area' });
   const abasPrevia = h('div', { class: 'previa-abas', role: 'tablist' });
@@ -221,32 +234,83 @@ export async function editor(raiz, { id } = {}) {
     }, seloRede(k), r.nome)));
   }
 
+  // Publicação automática: uma linha por rede (Instagram e Facebook) com a situação e o botão "Publicar agora".
   function desenharInstagram() {
-    if (!redes.includes('instagram')) { areaInstagram.hidden = true; return; }
+    const auto = redes.filter((r) => AUTO.includes(r));
+    if (!auto.length) { areaInstagram.hidden = true; return; }
     areaInstagram.hidden = false;
-    if (p.ig_media_id) {
-      trocar(areaInstagram, h('p', { class: 'ig-ok' }, '✓ Publicado no Instagram pelo ERP. ',
-        p.link ? h('a', { href: p.link, target: '_blank', rel: 'noopener' }, 'Ver no Instagram') : null));
-      return;
-    }
+    const todasPublicadas = auto.every((r) => p.publicacao?.[r]?.publicado);
+    const linha = (r) => {
+      const nome = REDES[r].nome;
+      const st = p.publicacao?.[r];
+      if (st?.publicado) {
+        return h('p', { class: 'ig-ok pub-linha' }, seloRede(r), ` Publicado no ${nome} pelo ERP. `,
+          st.link ? h('a', { href: st.link, target: '_blank', rel: 'noopener' }, `Ver no ${nome}`) : null);
+      }
+      if (!p.id || !st) {
+        return h('p', { class: 'mudo nota pub-linha' }, seloRede(r), r === 'instagram'
+          ? ' Instagram: post com imagem (ou carrossel até 10) e o perfil conectado em Resultados.'
+          : ' Facebook: texto, uma foto ou várias fotos, com a página conectada em Resultados.');
+      }
+      return h('div', { class: 'pub-linha' },
+        h('p', { class: `nota ${st.impedimento ? 'mudo' : ''}` }, seloRede(r), st.impedimento ? ` ⚠ ${st.impedimento}` : ` Pronto para publicar no ${nome}.`),
+        st.impedimento ? null : h('button', {
+          type: 'button', class: 'btn btn-pequeno',
+          onclick: async (ev) => {
+            if (!await confirmar(`Publicar este post no ${nome} agora? (salve antes se mudou algo)`, 'Publicar agora')) return;
+            ev.target.disabled = true;
+            try {
+              await POST(`/posts/${p.id}/publicar`, { rede: r });
+              aviso(`Publicado no ${nome}!`);
+              estado.recarregar();
+            } catch (e) { aviso(e.message, 'erro'); ev.target.disabled = false; }
+          },
+        }, `Publicar agora no ${nome}`));
+    };
     trocar(areaInstagram,
-      h('label', { class: 'campo-check ig-check' }, autoIg, h('span', {}, h('strong', {}, 'Publicar sozinho no Instagram'),
+      todasPublicadas ? null : h('label', { class: 'campo-check ig-check' }, autoIg, h('span', {}, h('strong', {}, `Publicar sozinho no ${auto.map((r) => REDES[r].nome).join(' e no ')}`),
         h('small', { class: 'mudo' }, ' na data e horário marcados, quando o post estiver em "Agendado"'))),
-      p.publicacao_erro ? h('p', { class: 'txt-alerta nota' }, `Última tentativa falhou: ${p.publicacao_erro}`) : null,
-      p.id && p.instagram_impedimento ? h('p', { class: 'mudo nota' }, `⚠ ${p.instagram_impedimento}`)
-        : !p.id ? h('p', { class: 'mudo nota' }, 'Funciona para post com imagem (JPG) e com o perfil do cliente conectado em Resultados.') : null,
-      p.id && !p.instagram_impedimento ? h('button', {
-        type: 'button', class: 'btn btn-pequeno',
-        onclick: async (ev) => {
-          if (!await confirmar('Publicar este post no Instagram agora? (salve antes se mudou algo)', 'Publicar agora')) return;
-          ev.target.disabled = true;
-          try {
-            await POST(`/posts/${p.id}/publicar`);
-            aviso('Publicado no Instagram!');
-            estado.recarregar();
-          } catch (e) { aviso(e.message, 'erro'); ev.target.disabled = false; }
-        },
-      }, 'Publicar agora no Instagram') : null);
+      p.publicacao_erro && !todasPublicadas ? h('p', { class: 'txt-alerta nota' }, `Última tentativa falhou: ${p.publicacao_erro}`) : null,
+      auto.map(linha));
+  }
+
+  // Galeria: a primeira imagem é a capa; com mais de uma vira carrossel.
+  function desenharImagens() {
+    const mover = async (i, j) => {
+      const nova = [...imagens];
+      [nova[i], nova[j]] = [nova[j], nova[i]];
+      if (p.id) {
+        try { Object.assign(p, await PUT(`/posts/${p.id}/imagens/ordem`, { ids: nova.map((x) => x.id) })); } catch (e) { aviso(e.message, 'erro'); return; }
+      }
+      imagens = nova;
+      indicePrevia = j;
+      desenharImagens();
+      atualizarPrevia();
+    };
+    const remover = async (i) => {
+      const img = imagens[i];
+      if (img.id) {
+        if (!await confirmar('Remover esta imagem do post?', 'Remover', 'btn-perigo')) return;
+        try { Object.assign(p, await DEL(`/posts/${p.id}/imagens/${img.id}`)); } catch (e) { aviso(e.message, 'erro'); return; }
+        aviso('Imagem removida');
+      }
+      imagens = imagens.filter((_, k) => k !== i);
+      indicePrevia = Math.min(indicePrevia, Math.max(0, imagens.length - 1));
+      desenharImagens();
+      atualizarPrevia();
+      desenharInstagram();
+    };
+    trocar(areaImagens,
+      imagens.map((img, i) => h('figure', { class: `galeria-item${i === indicePrevia ? ' ativa' : ''}` },
+        h('button', { type: 'button', class: 'galeria-ver', 'aria-label': `Ver imagem ${i + 1} na prévia`, onclick: () => { indicePrevia = i; desenharImagens(); atualizarPrevia(); } },
+          h('img', { src: urlDe(img), alt: '' })),
+        h('figcaption', {},
+          h('span', { class: 'galeria-num' }, i === 0 ? 'Capa' : i + 1),
+          h('button', { type: 'button', class: 'btn-icone', 'aria-label': `Mover imagem ${i + 1} para a esquerda`, disabled: i === 0, onclick: () => mover(i, i - 1) }, '←'),
+          h('button', { type: 'button', class: 'btn-icone', 'aria-label': `Mover imagem ${i + 1} para a direita`, disabled: i === imagens.length - 1, onclick: () => mover(i, i + 1) }, '→'),
+          h('button', { type: 'button', class: 'btn-icone', 'aria-label': `Remover imagem ${i + 1}`, onclick: () => remover(i) }, '×')))),
+      imagens.length < MAX_IMAGENS ? h('label', { class: 'galeria-add' }, arquivo, h('span', { 'aria-hidden': 'true' }, '+'),
+        imagens.length ? 'Adicionar' : 'Escolher imagens') : null);
   }
 
   function desenharLegendas() {
@@ -289,7 +353,11 @@ export async function editor(raiz, { id } = {}) {
       type: 'button', role: 'tab', class: `previa-aba${r === redePrevia ? ' ativa' : ''}`, 'aria-selected': String(r === redePrevia),
       onclick: () => { redePrevia = r; atualizarPrevia(); },
     }, seloRede(r), REDES[r].nome)) : []);
-    trocar(areaPrevia, previa({ rede: redePrevia, nome: nomePerfil(), legenda: legendaDe(redePrevia), formato: form.els.formato.value, imagem }));
+    trocar(areaPrevia, previa({
+      rede: redePrevia, nome: nomePerfil(), legenda: legendaDe(redePrevia), formato: form.els.formato.value,
+      imagem: imagens[indicePrevia] ? urlDe(imagens[indicePrevia]) : null, indice: indicePrevia, total: imagens.length,
+      mudar: (i) => { indicePrevia = i; desenharImagens(); atualizarPrevia(); },
+    }));
     contador.textContent = `${form.els.legenda.value.length} / 2.200 caracteres`;
   }
   const contador = h('small', { class: 'ajuda' });
@@ -297,35 +365,42 @@ export async function editor(raiz, { id } = {}) {
   form.el.addEventListener('input', atualizarPrevia);
   form.el.addEventListener('change', () => { atualizarPrevia(); desenharMetricas(); });
 
-  // Imagem / capa.
+  // Escolher várias imagens de uma vez. Em post já salvo, cada imagem é enviada na hora.
   const arquivo = h('input', {
-    type: 'file', accept: 'image/*', class: 'oculto', 'aria-label': 'Escolher imagem',
+    type: 'file', accept: 'image/*', multiple: true, class: 'oculto', 'aria-label': 'Escolher imagens',
     onchange: async (ev) => {
-      const f = ev.target.files[0];
-      if (!f) return;
-      try {
-        imagemNova = await redimensionar(f);
-        imagem = imagemNova;
-        atualizarPrevia();
-        botaoRemover.hidden = false;
-      } catch (e) { aviso(e.message, 'erro'); }
+      const lista = [...ev.target.files];
+      ev.target.value = '';
+      const vagas = MAX_IMAGENS - imagens.length;
+      if (lista.length > vagas) aviso(`Máximo de ${MAX_IMAGENS} imagens por post: ${lista.length - vagas} ficaram de fora.`, 'erro');
+      const inicio = imagens.length;
+      for (const f of lista.slice(0, vagas)) {
+        try {
+          const dados = await redimensionar(f);
+          if (p.id) {
+            Object.assign(p, await POST(`/posts/${p.id}/imagens`, { arquivo: dados, nome: f.name.replace(/\.[^.]+$/, '.jpg').slice(0, 200) }));
+            imagens = p.imagens.map((id) => ({ id }));
+          } else {
+            imagens.push({ dados, nome: f.name });
+          }
+        } catch (e) { aviso(`${f.name}: ${e.message}`, 'erro'); }
+      }
+      if (imagens.length > inicio) indicePrevia = inicio;
+      if (imagens.length > 1 && form.els.formato.value === 'post') form.els.formato.value = 'carrossel';
+      desenharImagens();
+      atualizarPrevia();
+      desenharInstagram();
     },
   });
-  const botaoRemover = h('button', {
-    type: 'button', class: 'btn btn-pequeno btn-fantasma', hidden: !imagem,
-    onclick: async () => {
-      if (p.id && p.tem_imagem && !imagemNova) await tentar(() => DEL(`/posts/${p.id}/imagem`), 'Imagem removida');
-      imagem = null; imagemNova = null; p.tem_imagem = false;
-      botaoRemover.hidden = true;
-      atualizarPrevia();
-    },
-  }, 'Remover imagem');
 
   async function salvar() {
-    const d = { ...form.ler(), ...extras.ler(), redes, publicar_auto: autoIg.checked && redes.includes('instagram'), legendas_rede: Object.fromEntries(redes.map((r) => [r, legendasRede[r]?.value || ''])) };
+    const d = { ...form.ler(), ...extras.ler(), redes, publicar_auto: autoIg.checked && redes.some((r) => AUTO.includes(r)), legendas_rede: Object.fromEntries(redes.map((r) => [r, legendasRede[r]?.value || ''])) };
     if (d.status === 'agendado' && !d.data) throw new Error('Para agendar, escolha a data de publicação');
     const r = p.id ? await PUT(`/posts/${p.id}`, d) : await POST('/posts', d);
-    if (imagemNova) await PUT(`/posts/${r.id}/imagem`, { arquivo: imagemNova, nome: 'capa.jpg' });
+    // Post novo: envia as imagens escolhidas, na ordem.
+    for (const img of imagens.filter((x) => x.dados)) {
+      await POST(`/posts/${r.id}/imagens`, { arquivo: img.dados, nome: (img.nome || 'imagem').replace(/\.[^.]+$/, '.jpg').slice(0, 200) });
+    }
     if (d.status === 'publicado' && redes.length) {
       await PUT(`/posts/${r.id}/metricas`, {
         metricas: redes.map((rede) => ({ rede, ...Object.fromEntries(Object.entries(inputsMetricas[rede] || {}).map(([c, el]) => [c, el.value === '' ? 0 : Number(el.value)])) })),
@@ -353,6 +428,7 @@ export async function editor(raiz, { id } = {}) {
   desenharLegendas();
   desenharMetricas();
   desenharInstagram();
+  desenharImagens();
 
   trocar(raiz,
     cabecalho(p.id ? p.titulo : 'Nova demanda',
@@ -366,12 +442,11 @@ export async function editor(raiz, { id } = {}) {
     h('div', { class: 'editor-post' },
       h('aside', { class: 'editor-previa' },
         abasPrevia, areaPrevia,
-        h('div', { class: 'acoes' },
-          h('label', { class: 'btn btn-pequeno' }, arquivo, imagem ? 'Trocar imagem' : 'Escolher imagem'),
-          botaoRemover,
-          btn('Copiar legenda', copiarLegenda, 'btn-pequeno')),
+        h('h2', { class: 'secao galeria-titulo' }, 'Imagens', h('small', { class: 'mudo' }, ` até ${MAX_IMAGENS} · 2 ou mais viram carrossel`)),
+        areaImagens,
+        h('div', { class: 'acoes' }, btn('Copiar legenda', copiarLegenda, 'btn-pequeno')),
         p.status !== 'publicado' && p.id ? h('p', { class: 'mudo nota' },
-          'Na hora marcada, abra o post, copie a legenda e publique no app da rede. Depois mude a etapa para "Publicado".') : null),
+          'Instagram e Facebook: marque "Publicar sozinho" e deixe o post em "Agendado". Nas outras redes, copie a legenda e publique no app; depois mude a etapa para "Publicado".') : null),
       h('div', { class: 'editor-campos' },
         h('section', { class: 'cartao' }, form.el),
         h('section', { class: 'cartao' },
@@ -551,6 +626,39 @@ function abrirConexao(perfil, aoSalvar) {
   });
 }
 
+function abrirConexaoFacebook(perfil, aoSalvar) {
+  const token = h('textarea', { rows: 3, placeholder: 'Cole aqui o token de acesso (começa com EAA…)', autocomplete: 'off', spellcheck: 'false' });
+  const areaPaginas = h('div');
+  let escolha = null;
+  modal('Conectar página do Facebook', h('div', { class: 'ig-passos' },
+    h('p', {}, 'Ligue a página uma vez e o ERP passa a publicar sozinho os posts agendados para o Facebook: texto, uma foto ou várias fotos.'),
+    h('ol', { class: 'passos' },
+      h('li', {}, 'Use o mesmo app da Meta do Instagram (ou crie um em ', h('a', { href: 'https://developers.facebook.com/apps/creation/', target: '_blank', rel: 'noopener' }, 'developers.facebook.com'), ').'),
+      h('li', {}, 'Abra o ', h('a', { href: 'https://developers.facebook.com/tools/explorer/', target: '_blank', rel: 'noopener' }, 'Explorador da API Graph'),
+        ', escolha o app e, em ', h('strong', {}, 'Permissões'), ', adicione ', h('code', {}, 'pages_manage_posts'), ', ', h('code', {}, 'pages_read_engagement'), ' e ', h('code', {}, 'pages_show_list'), '.'),
+      h('li', {}, 'Clique em ', h('strong', {}, 'Generate Access Token'), ', entre com o Facebook de quem administra a página e marque a página.'),
+      h('li', {}, 'Para o acesso não vencer: clique no ícone ⓘ ao lado do token → ', h('strong', {}, 'Abrir na Ferramenta de token de acesso'), ' → ', h('strong', {}, 'Estender token de acesso'), '. Copie o token novo e cole abaixo.')),
+    token,
+    areaPaginas,
+    h('p', { class: 'mudo nota' }, 'As fotos são enviadas direto pelo ERP: funciona também com o ERP no computador. Os números da página continuam sendo lançados à mão.')), {
+    largo: true,
+    acoes: [
+      { texto: 'Cancelar', acao: () => {} },
+      { texto: 'Conectar', classe: 'btn-primario', acao: async () => {
+        const r = await POST(`/perfis/${perfil.id}/facebook`, { token: token.value, pagina_id: escolha?.value || undefined });
+        if (r.escolher) {
+          escolha = h('select', { 'aria-label': 'Página' }, r.escolher.map((pg) => h('option', { value: pg.id }, pg.nome)));
+          trocar(areaPaginas, h('label', { class: 'campo' }, h('span', {}, 'Esse token tem várias páginas. Qual delas é este perfil?'), escolha));
+          aviso('Escolha a página e clique em Conectar de novo.');
+          return false;
+        }
+        aviso(`Página "${r.usuario}" conectada!`);
+        aoSalvar?.();
+      } },
+    ],
+  });
+}
+
 async function abrirPerfil(perfil = {}, aoSalvar) {
   const clientes = await GET('/clientes?ativo=1');
   const form = formulario([
@@ -682,7 +790,9 @@ export async function resultados(raiz) {
     h('div', { class: 'perfil-topo' },
       seloRede(perfil.rede, { grande: true }),
       h('div', { class: 'cresce' }, h('h2', {}, `${REDES[perfil.rede].nome} ${perfil.usuario}`),
-        h('small', { class: 'mudo' }, perfil.conectado
+        h('small', { class: 'mudo' }, perfil.conectado && perfil.rede === 'facebook'
+          ? `● Página conectada: o ERP publica os posts agendados${perfil.atualizado_em ? ` · números de ${dataBR(perfil.atualizado_em)}` : ''}`
+          : perfil.conectado
           ? `● Conectado ao Instagram${perfil.sincronizado_em ? ` · atualizado sozinho em ${dataBR(perfil.sincronizado_em)} ${perfil.sincronizado_em.slice(11, 16)} (UTC)` : ''}`
           : perfil.atualizado_em ? `Atualizado em ${dataBR(perfil.atualizado_em)}` : 'Nenhum número lançado ainda')),
       h('div', { class: 'acoes' }, periodo,
@@ -701,8 +811,14 @@ export async function resultados(raiz) {
           } catch (e) { aviso(e.message, 'erro'); ev.target.disabled = false; }
         }, 'btn-primario') : null,
         perfil.rede === 'instagram' && !perfil.conectado ? btn('Conectar Instagram', () => abrirConexao(perfil, recarregar), 'btn-primario') : null,
-        btn('Lançar números', () => abrirNumeros(perfil, {}, recarregar), perfil.rede === 'instagram' ? '' : 'btn-primario')),
-      perfil.sync_erro ? h('p', { class: 'faixa faixa-alerta perfil-erro', role: 'alert' }, `Instagram: ${perfil.sync_erro}`) : null),
+        perfil.rede === 'facebook' && perfil.conectado ? btn('Desconectar', async () => {
+          if (!await confirmar('Parar de publicar nesta página? O histórico continua salvo.', 'Desconectar', 'btn-perigo')) return;
+          await tentar(() => DEL(`/perfis/${perfil.id}/facebook`), 'Facebook desconectado');
+          recarregar();
+        }, 'btn-fantasma') : null,
+        perfil.rede === 'facebook' && !perfil.conectado ? btn('Conectar Facebook', () => abrirConexaoFacebook(perfil, recarregar), 'btn-primario') : null,
+        btn('Lançar números', () => abrirNumeros(perfil, {}, recarregar), ['instagram', 'facebook'].includes(perfil.rede) ? '' : 'btn-primario')),
+      perfil.sync_erro ? h('p', { class: 'faixa faixa-alerta perfil-erro', role: 'alert' }, `${REDES[perfil.rede].nome}: ${perfil.sync_erro}`) : null),
     kpis,
     h('section', { class: 'cartao' },
       h('div', { class: 'secao-topo' }, h('h2', { class: 'secao' }, 'Evolução'), seletorGrafico),

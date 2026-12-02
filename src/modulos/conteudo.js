@@ -6,6 +6,8 @@ const { erro } = require('../http');
 const crypto = require('node:crypto');
 const v = require('../validar');
 const { ErroInstagram } = require('../instagram');
+const { ErroFacebook } = require('../facebook');
+const { MAX_IMAGENS, imagensDoPost } = require('../midia');
 
 const STATUS = ['ideia', 'producao', 'aprovacao', 'agendado', 'publicado'];
 const FORMATOS = ['post', 'carrossel', 'reels', 'story', 'video', 'texto'];
@@ -42,19 +44,28 @@ function lerLegendasRede(valor) {
 
 const interacoes = (m) => (m.curtidas || 0) + (m.comentarios || 0) + (m.compartilhamentos || 0) + (m.salvos || 0);
 
-// Erros do Instagram viram mensagens para a pessoa (400).
-async function viaInstagram(fn) {
+// Erros das redes (Instagram, Facebook) viram mensagens para a pessoa (400).
+async function viaRede(fn) {
   try {
     return await fn();
   } catch (e) {
-    if (e instanceof ErroInstagram) throw erro(400, e.message);
+    if (e instanceof ErroInstagram || e instanceof ErroFacebook) throw erro(400, e.message);
     throw e;
   }
 }
 
-function registrar(router, db, { instagram } = {}) {
+function lerImagem(body) {
+  const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(body.arquivo || ''));
+  if (!m || !TIPOS_IMAGEM.includes(m[1])) throw erro(400, 'Envie uma imagem JPG, PNG, WEBP ou GIF');
+  const bytes = Buffer.from(m[2], 'base64');
+  if (bytes.length > 6 * 1024 * 1024) throw erro(413, 'Imagem muito grande (máx. 6 MB)');
+  return { tipo: m[1], bytes, nome: v.texto(body.nome, 'nome', { max: 200 }) || 'imagem.jpg' };
+}
+
+function registrar(router, db, { instagram, facebook, publicador } = {}) {
   const SELECT_POST = `SELECT p.id, p.titulo, p.cliente_id, p.formato, p.status, p.redes, p.legenda, p.legendas_rede, p.data, p.hora,
-      p.responsavel_id, p.arquivo_id, p.link, p.notas, p.ordem, p.criado_em, p.publicar_auto, p.ig_media_id, p.publicacao_erro,
+      p.responsavel_id, p.arquivo_id, p.link, p.notas, p.ordem, p.criado_em, p.publicar_auto, p.ig_media_id, p.fb_post_id, p.fb_link,
+      p.publicacao_erro, (SELECT COUNT(*) FROM post_imagens i WHERE i.post_id = p.id) AS qtd_imagens,
       c.nome AS cliente_nome, u.nome AS responsavel_nome
     FROM posts p LEFT JOIN clientes c ON c.id = p.cliente_id LEFT JOIN usuarios u ON u.id = p.responsavel_id`;
 
@@ -65,10 +76,11 @@ function registrar(router, db, { instagram } = {}) {
     if (!p) throw erro(404, 'Post não encontrado');
     const post = montar(p);
     post.metricas = db.prepare('SELECT * FROM post_metricas WHERE post_id = ? ORDER BY rede').all(id);
-    // Por que o post não pode ser publicado sozinho no Instagram (null = pode).
-    if (instagram && post.redes.includes('instagram') && !post.ig_media_id) {
-      post.instagram_impedimento = instagram.impedimento(db.prepare('SELECT * FROM posts WHERE id = ?').get(id));
-    }
+    post.imagens = imagensDoPost(db, post.id);
+    // Situação da publicação automática em cada rede (publicado, ou por que ainda não pode publicar).
+    const bruto = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
+    post.publicacao = publicador ? publicador.situacao(bruto) : {};
+    if (post.publicacao.instagram && !post.publicacao.instagram.publicado) post.instagram_impedimento = post.publicacao.instagram.impedimento;
     return post;
   };
 
@@ -148,39 +160,102 @@ function registrar(router, db, { instagram } = {}) {
     return buscarPost(r.lastInsertRowid);
   });
 
+  const apagarArquivos = (ids) => { for (const id of ids) db.prepare('DELETE FROM arquivos WHERE id = ?').run(id); };
+
   router.delete('/api/posts/:id', ({ params }) => {
-    const p = buscarPost(params.id);
+    buscarPost(params.id);
+    const imagens = imagensDoPost(db, params.id);
     db.prepare('DELETE FROM posts WHERE id = ?').run(params.id);
-    if (p.arquivo_id) db.prepare('DELETE FROM arquivos WHERE id = ?').run(p.arquivo_id);
+    apagarArquivos(imagens);
   });
 
-  // ---------- Imagem do post (capa) ----------
-  router.put('/api/posts/:id/imagem', ({ params, body }) => {
-    const p = buscarPost(params.id);
-    const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(body.arquivo || ''));
-    if (!m || !TIPOS_IMAGEM.includes(m[1])) throw erro(400, 'Envie uma imagem JPG, PNG, WEBP ou GIF');
-    const bytes = Buffer.from(m[2], 'base64');
-    if (bytes.length > 6 * 1024 * 1024) throw erro(413, 'Imagem muito grande (máx. 6 MB)');
-    const nome = v.texto(body.nome, 'nome', { max: 200 }) || 'imagem';
-    const r = db.prepare('INSERT INTO arquivos (nome, tipo, tamanho, conteudo) VALUES (?, ?, ?, ?)').run(nome, m[1], bytes.length, bytes);
-    db.prepare('UPDATE posts SET arquivo_id = ? WHERE id = ?').run(r.lastInsertRowid, params.id);
-    if (p.arquivo_id) db.prepare('DELETE FROM arquivos WHERE id = ?').run(p.arquivo_id);
-    return buscarPost(params.id);
-  }, { limiteCorpo: 9 * 1024 * 1024 });
-
-  router.delete('/api/posts/:id/imagem', ({ params }) => {
-    const p = buscarPost(params.id);
-    db.prepare('UPDATE posts SET arquivo_id = NULL WHERE id = ?').run(params.id);
-    if (p.arquivo_id) db.prepare('DELETE FROM arquivos WHERE id = ?').run(p.arquivo_id);
-    return buscarPost(params.id);
-  });
-
-  router.get('/api/posts/:id/imagem', (ctx) => {
-    const p = buscarPost(ctx.params.id);
-    const a = p.arquivo_id && db.prepare('SELECT * FROM arquivos WHERE id = ?').get(p.arquivo_id);
+  // ---------- Imagens do post (a primeira é a capa; várias = carrossel) ----------
+  // A capa fica espelhada em posts.arquivo_id (usada nos cards, na prévia e nos resultados).
+  const atualizarCapa = (postId) => {
+    db.prepare('UPDATE posts SET arquivo_id = ? WHERE id = ?').run(imagensDoPost(db, postId)[0] ?? null, postId);
+  };
+  const salvarArquivo = ({ nome, tipo, bytes }) => db.prepare('INSERT INTO arquivos (nome, tipo, tamanho, conteudo) VALUES (?, ?, ?, ?)')
+    .run(nome, tipo, bytes.length, bytes).lastInsertRowid;
+  const imagemDoPost = (postId, arquivoId) => {
+    const ok = db.prepare('SELECT 1 FROM post_imagens WHERE post_id = ? AND arquivo_id = ?').get(postId, arquivoId);
+    if (!ok) throw erro(404, 'Imagem não encontrada neste post');
+    return Number(arquivoId);
+  };
+  const enviarArquivo = (ctx, arquivoId) => {
+    const a = arquivoId && db.prepare('SELECT * FROM arquivos WHERE id = ?').get(arquivoId);
     if (!a) throw erro(404, 'Post sem imagem');
     ctx.bruto = { tipo: a.tipo, corpo: Buffer.from(a.conteudo) };
+  };
+
+  // Adiciona uma imagem no fim (até 10).
+  router.post('/api/posts/:id/imagens', (ctx) => {
+    const id = Number(ctx.params.id);
+    buscarPost(id);
+    const img = lerImagem(ctx.body);
+    if (imagensDoPost(db, id).length >= MAX_IMAGENS) throw erro(400, `Máximo de ${MAX_IMAGENS} imagens por post`);
+    const arquivo = salvarArquivo(img);
+    const ordem = (db.prepare('SELECT MAX(ordem) AS m FROM post_imagens WHERE post_id = ?').get(id).m ?? 0) + 1;
+    db.prepare('INSERT INTO post_imagens (post_id, arquivo_id, ordem) VALUES (?, ?, ?)').run(id, arquivo, ordem);
+    atualizarCapa(id);
+    ctx.status = 201;
+    return buscarPost(id);
+  }, { limiteCorpo: 9 * 1024 * 1024 });
+
+  // Nova ordem das imagens: { ids: [arquivo_id, ...] } com todas as imagens do post.
+  router.put('/api/posts/:id/imagens/ordem', ({ params, body }) => {
+    const id = Number(params.id);
+    buscarPost(id);
+    const atuais = imagensDoPost(db, id);
+    const ids = Array.isArray(body.ids) ? body.ids.map(Number) : [];
+    if (ids.length !== atuais.length || new Set(ids).size !== ids.length || !ids.every((x) => atuais.includes(x))) {
+      throw erro(400, 'Envie a lista com todas as imagens do post');
+    }
+    ids.forEach((arquivo, i) => db.prepare('UPDATE post_imagens SET ordem = ? WHERE post_id = ? AND arquivo_id = ?').run(i + 1, id, arquivo));
+    atualizarCapa(id);
+    return buscarPost(id);
   });
+
+  router.get('/api/posts/:id/imagens/:arquivo', (ctx) => enviarArquivo(ctx, imagemDoPost(ctx.params.id, ctx.params.arquivo)));
+
+  router.delete('/api/posts/:id/imagens/:arquivo', ({ params }) => {
+    const id = Number(params.id);
+    buscarPost(id);
+    const arquivo = imagemDoPost(id, params.arquivo);
+    db.prepare('DELETE FROM post_imagens WHERE post_id = ? AND arquivo_id = ?').run(id, arquivo);
+    atualizarCapa(id);
+    apagarArquivos([arquivo]);
+    return buscarPost(id);
+  });
+
+  // Troca a capa (primeira imagem); as demais continuam.
+  router.put('/api/posts/:id/imagem', ({ params, body }) => {
+    const id = Number(params.id);
+    const p = buscarPost(id);
+    const arquivo = salvarArquivo(lerImagem(body));
+    if (p.arquivo_id && p.imagens.includes(p.arquivo_id)) {
+      db.prepare('UPDATE post_imagens SET arquivo_id = ? WHERE post_id = ? AND arquivo_id = ?').run(arquivo, id, p.arquivo_id);
+      atualizarCapa(id);
+      apagarArquivos([p.arquivo_id]);
+    } else {
+      const ordem = (db.prepare('SELECT MIN(ordem) AS m FROM post_imagens WHERE post_id = ?').get(id).m ?? 2) - 1;
+      db.prepare('INSERT INTO post_imagens (post_id, arquivo_id, ordem) VALUES (?, ?, ?)').run(id, arquivo, ordem);
+    }
+    atualizarCapa(id);
+    return buscarPost(id);
+  }, { limiteCorpo: 9 * 1024 * 1024 });
+
+  // Remove todas as imagens.
+  router.delete('/api/posts/:id/imagem', ({ params }) => {
+    const id = Number(params.id);
+    buscarPost(id);
+    const imagens = imagensDoPost(db, id);
+    db.prepare('DELETE FROM post_imagens WHERE post_id = ?').run(id);
+    atualizarCapa(id);
+    apagarArquivos(imagens);
+    return buscarPost(id);
+  });
+
+  router.get('/api/posts/:id/imagem', (ctx) => enviarArquivo(ctx, buscarPost(ctx.params.id).arquivo_id));
 
   // ---------- Resultado do post por rede ----------
   router.put('/api/posts/:id/metricas', ({ params, body }) => {
@@ -231,7 +306,7 @@ function registrar(router, db, { instagram } = {}) {
   });
 
   // ---------- Instagram (API oficial) ----------
-  router.post('/api/perfis/:id/instagram', ({ params, body }) => viaInstagram(async () => {
+  router.post('/api/perfis/:id/instagram', ({ params, body }) => viaRede(async () => {
     buscarPerfil(params.id);
     const r = await instagram.conectar(params.id, body.token, { url: v.texto(body.url_publica, 'url_publica', { max: 300 }) });
     let sincronizacao = null;
@@ -243,25 +318,55 @@ function registrar(router, db, { instagram } = {}) {
     instagram.desconectar(params.id);
     return buscarPerfil(params.id);
   });
-  router.post('/api/perfis/:id/sincronizar', ({ params }) => viaInstagram(async () => {
+  router.post('/api/perfis/:id/sincronizar', ({ params }) => viaRede(async () => {
     buscarPerfil(params.id);
     const r = await instagram.sincronizar(params.id, { dias: 7 });
     return { ...buscarPerfil(params.id), sincronizacao: r };
   }));
-  router.post('/api/posts/:id/publicar', ({ params }) => viaInstagram(async () => {
-    buscarPost(params.id);
-    await instagram.publicar(Number(params.id));
-    return buscarPost(params.id);
+  // ---------- Facebook (página) ----------
+  router.post('/api/perfis/:id/facebook', ({ params, body }) => viaRede(async () => {
+    buscarPerfil(params.id);
+    const r = await facebook.conectar(params.id, body.token, { paginaId: v.texto(body.pagina_id, 'pagina_id', { max: 40 }) });
+    if (r.escolher) return { escolher: r.escolher };
+    return buscarPerfil(params.id);
+  }));
+  router.delete('/api/perfis/:id/facebook', ({ params }) => {
+    buscarPerfil(params.id);
+    facebook.desconectar(params.id);
+    return buscarPerfil(params.id);
+  });
+
+  // ---------- Publicar agora ({ rede } opcional: sem ela, publica em todas as redes pendentes) ----------
+  router.post('/api/posts/:id/publicar', ({ params, body }) => viaRede(async () => {
+    const post = buscarPost(params.id);
+    const rede = v.opcao(body.rede, 'rede', ['instagram', 'facebook']);
+    const pendentes = Object.entries(post.publicacao).filter(([r, s]) => !s.publicado && (!rede || r === rede)).map(([r]) => r);
+    if (!pendentes.length) {
+      throw erro(400, rede && post.publicacao[rede]?.publicado ? `Este post já foi publicado no ${rede === 'facebook' ? 'Facebook' : 'Instagram'}.`
+        : 'Marque o Instagram ou o Facebook em "Onde publicar" para o ERP publicar o post.');
+    }
+    const r = await publicador.publicar(post.id, { somente: pendentes });
+    const falha = Object.values(r.erros)[0];
+    if (!r.publicadas.length && falha) throw falha;
+    return { ...buscarPost(params.id), publicadas: r.publicadas, erros: Object.fromEntries(Object.entries(r.erros).map(([k, e]) => [k, e.message])) };
   }));
 
   // Imagem pública (com segredo no link) para o Instagram baixar na hora de publicar.
+  // "<segredo>.jpg" é a capa; "<segredo>-<arquivo>.jpg" é uma das imagens do carrossel.
   router.get('/api/publico/posts/:id/:arquivo', (ctx) => {
-    const segredo = String(ctx.params.arquivo).replace(/\.jpg$/, '');
+    const m = /^([0-9a-f]+)(?:-(\d+))?\.jpg$/.exec(String(ctx.params.arquivo));
     const p = db.prepare('SELECT imagem_token, arquivo_id FROM posts WHERE id = ?').get(ctx.params.id);
-    const ok = p?.imagem_token && p.arquivo_id && segredo.length === p.imagem_token.length
-      && crypto.timingSafeEqual(Buffer.from(segredo), Buffer.from(p.imagem_token));
+    const ok = m && p?.imagem_token && m[1].length === p.imagem_token.length
+      && crypto.timingSafeEqual(Buffer.from(m[1]), Buffer.from(p.imagem_token));
     if (!ok) throw erro(404, 'Imagem não encontrada');
-    const a = db.prepare('SELECT tipo, conteudo FROM arquivos WHERE id = ?').get(p.arquivo_id);
+    let arquivo = p.arquivo_id;
+    if (m[2]) {
+      const existe = db.prepare('SELECT 1 FROM post_imagens WHERE post_id = ? AND arquivo_id = ?').get(ctx.params.id, Number(m[2]));
+      if (!existe) throw erro(404, 'Imagem não encontrada');
+      arquivo = Number(m[2]);
+    }
+    if (!arquivo) throw erro(404, 'Imagem não encontrada');
+    const a = db.prepare('SELECT tipo, conteudo FROM arquivos WHERE id = ?').get(arquivo);
     ctx.bruto = { tipo: a.tipo, corpo: Buffer.from(a.conteudo) };
   }, { publica: true });
 
